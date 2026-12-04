@@ -5,6 +5,7 @@ Sensitivity comes only from the configured path patterns, never from frontmatter
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
@@ -91,6 +92,8 @@ TYPE_MAP = {
 
 JIRA_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9})-(\d+)\b")
 
+STATE_FILE = "STATE.md"  # the work-state keys of a project folder
+
 
 @dataclass
 class NoteMeta:
@@ -105,6 +108,13 @@ class NoteMeta:
     description: str | None = None
     jira: list[str] = field(default_factory=list)
     sources: dict[str, str] = field(default_factory=dict)
+    # the work-state keys of the nearest STATE.md (the folder of the note, else the nearest parent folder)
+    labels: list[str] = field(default_factory=list)
+    goal: str | None = None
+    phase: str | None = None
+    waiting_on: str | None = None
+    next: str | None = None
+    updated: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -234,6 +244,55 @@ def _summary_state_archived(path: Path, mtime_ns: int) -> bool:
     return str(fm.get("state", "")).strip().lower() in ("superseded", "abandoned")
 
 
+@dataclass(frozen=True)
+class WorkState:
+    labels: tuple[str, ...] = ()
+    goal: str | None = None
+    phase: str | None = None
+    waiting_on: str | None = None
+    next: str | None = None
+    updated: str | None = None
+
+
+def _text(value: Any) -> str | None:
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    if value is None or isinstance(value, (dict, list, tuple)):
+        return None
+    return str(value).strip() or None
+
+
+def work_keys(fm: dict[str, Any]) -> WorkState:
+    """The work-state keys of a frontmatter: labels, goal, phase, waiting-on, next, updated."""
+    labels = fm.get("labels")
+    return WorkState(
+        labels=tuple(dict.fromkeys(v.strip() for v in _as_list(labels) if v.strip())) if labels else (),
+        goal=_text(fm.get("goal")),
+        phase=_text(fm.get("phase")),
+        waiting_on=_text(fm.get("waiting-on")),
+        next=_text(fm.get("next")),
+        updated=_text(fm.get("updated")),
+    )
+
+
+def work_state(cfg: Config, rel: str) -> WorkState:
+    """The keys of the STATE.md of the folder of the note, else of the nearest parent folder below the vault."""
+    parts = rel.split("/")
+    for depth in range(len(parts) - 1, 1, -1):
+        path = cfg.note_path("/".join(parts[:depth])) / STATE_FILE
+        try:
+            mtime = path.stat().st_mtime_ns
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return _state_file_keys(path, mtime)
+    return WorkState()
+
+
+@lru_cache(maxsize=4096)
+def _state_file_keys(path: Path, mtime_ns: int) -> WorkState:
+    return work_keys(read_note(path)[0])
+
+
 def _type_from_path(parts: list[str]) -> str | None:
     name = parts[-1]
     if name == "DRIVERS.md":
@@ -308,6 +367,7 @@ def resolve(
         sources["description"] = "frontmatter"
 
     jira = sorted(set(_as_list(fm.get("jira"))) | set(find_jira(cfg, vault, body)))
+    work = work_state(cfg, rel)
 
     return NoteMeta(
         vault=vault,
@@ -321,6 +381,12 @@ def resolve(
         description=description,
         jira=jira,
         sources=sources,
+        labels=list(work.labels),
+        goal=work.goal,
+        phase=work.phase,
+        waiting_on=work.waiting_on,
+        next=work.next,
+        updated=work.updated,
     )
 
 

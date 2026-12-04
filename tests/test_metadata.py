@@ -279,6 +279,12 @@ NOTE_KEYS = {
     "description",
     "jira",
     "sources",
+    "labels",
+    "goal",
+    "phase",
+    "waiting_on",
+    "next",
+    "updated",
 }
 
 

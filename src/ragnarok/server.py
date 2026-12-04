@@ -157,6 +157,9 @@ def build(cfg: Config | None = None, tools: Tools | None = None, config_file: Pa
         project: str | None = None,
         area: str | None = None,
         type: str | None = None,
+        goal: str | None = None,
+        phase: str | None = None,
+        label: str | None = None,
         include_archived: bool = True,
         include_private: bool = False,
         limit: int = 8,
@@ -164,7 +167,8 @@ def build(cfg: Config | None = None, tools: Tools | None = None, config_file: Pa
         """Hybrid search (meaning and keywords) over the vault notes. Returns notes, each with its best section.
 
         Filters: vault (the name of a vault folder), project (folder slug), area, type (research,
-        spec, plan, summary, drivers, guide, note, ...). include_private works only when the user allows it.
+        spec, plan, summary, drivers, guide, note, ...), and the work-state keys of the nearest STATE.md of a note:
+        goal, phase and label (one whole label). include_private works only when the user allows it.
         """
         return get().search(
             query,
@@ -172,6 +176,9 @@ def build(cfg: Config | None = None, tools: Tools | None = None, config_file: Pa
             project=project,
             area=area,
             type=type,
+            goal=goal,
+            phase=phase,
+            label=label,
             include_archived=include_archived,
             include_private=include_private,
             limit=limit,
@@ -179,12 +186,20 @@ def build(cfg: Config | None = None, tools: Tools | None = None, config_file: Pa
 
     @server.tool()
     @timed
-    def find_projects(query: str, vault: str | None = None, limit: int = 5) -> dict[str, Any]:
+    def find_projects(
+        query: str,
+        goal: str | None = None,
+        phase: str | None = None,
+        label: str | None = None,
+        vault: str | None = None,
+        limit: int = 5,
+    ) -> dict[str, Any]:
         """Find the earlier projects that a prompt continues or resembles, ranked by their matching notes.
 
+        Filters: goal, phase and label (one whole label) of the STATE.md of a project, and vault.
         Each project has its slug, vault, folder, description, stage, state, next action and matching notes.
         """
-        return get().find_projects(query, vault=vault, limit=limit)
+        return get().find_projects(query, goal=goal, phase=phase, label=label, vault=vault, limit=limit)
 
     @server.tool()
     @timed
@@ -194,13 +209,17 @@ def build(cfg: Config | None = None, tools: Tools | None = None, config_file: Pa
 
     @server.tool()
     @timed
-    def open_projects(states: list[str] | None = None, vault: str | None = None) -> dict[str, Any]:
-        """The projects that are open, grouped by the state in their SUMMARY.md, newest update first.
+    def open_projects(
+        states: list[str] | None = None, vault: str | None = None, goal: str | None = None
+    ) -> dict[str, Any]:
+        """The projects that are open, grouped by the status in their STATE.md or the state in their SUMMARY.md
+        (STATE.md wins), newest update first.
 
-        states defaults to in-progress and paused; the other values are done, superseded and abandoned. Each project has
-        its slug, vault, folder, description, stage, state, gate, updated date and next action.
+        states defaults to in-progress and paused; the other values are done, superseded and abandoned. goal keeps only
+        the projects with that goal. Each project has its slug, vault, folder, path, description, status, stage, state,
+        phase, goal, labels, gate, waiting_on, updated date and next action.
         """
-        return get().open_projects(states=states, vault=vault)
+        return get().open_projects(states=states, vault=vault, goal=goal)
 
     @server.tool()
     @timed

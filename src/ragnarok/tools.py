@@ -12,7 +12,7 @@ from typing import Any
 from .config import Config
 from .embed import Embedder
 from .index import SCAN_LIMIT, update
-from .metadata import read_note
+from .metadata import STATE_FILE, read_note, work_keys
 from .redact import redact
 from .search import PrivateNotAllowed, search
 from .splitter import Section, sections
@@ -66,8 +66,9 @@ def _first_paragraph(body: str) -> str | None:
 
 
 def _state(fm: dict[str, Any], archived: bool) -> str:
-    """The state in SUMMARY.md; without one, a project is done when archived by path or its stage is DONE."""
-    state = str(fm.get("state") or "").strip().lower()
+    """The status in STATE.md or the state in SUMMARY.md; without one, a project is done when archived by path or its
+    stage is DONE."""
+    state = str(fm.get("status") or fm.get("state") or "").strip().lower()
     if state:
         return state
     return "done" if archived or str(fm.get("stage", "")).strip().upper() == "DONE" else "in-progress"
@@ -110,9 +111,27 @@ class Tools:
         hits = search(self.cfg, self.conn, self.embedder, query, **filters)
         return {"results": [h.as_dict() for h in hits], "warnings": warnings}
 
-    def find_projects(self, query: str, vault: str | None = None, limit: int = 5) -> dict[str, Any]:
+    def find_projects(
+        self,
+        query: str,
+        goal: str | None = None,
+        phase: str | None = None,
+        label: str | None = None,
+        vault: str | None = None,
+        limit: int = 5,
+    ) -> dict[str, Any]:
         warnings = self.scan()
-        hits = search(self.cfg, self.conn, self.embedder, query, vault=vault, limit=PROJECT_POOL)
+        hits = search(
+            self.cfg,
+            self.conn,
+            self.embedder,
+            query,
+            vault=vault,
+            goal=goal,
+            phase=phase,
+            label=label,
+            limit=PROJECT_POOL,
+        )
         groups: dict[tuple[str, str], dict[str, Any]] = {}
         for h in hits:
             if h.project == "none":
@@ -146,25 +165,53 @@ class Tools:
         results = [{**self._project_info(v, project), "notes": notes} for v, notes in by_vault.items()]
         return {"results": results, "warnings": warnings}
 
-    def open_projects(self, states: list[str] | None = None, vault: str | None = None) -> dict[str, Any]:
+    def open_projects(
+        self, states: list[str] | None = None, vault: str | None = None, goal: str | None = None
+    ) -> dict[str, Any]:
         warnings = self.scan()
         wanted = {st.strip().lower() for st in (states or OPEN_STATES)}
-        where, params = "(n.path LIKE '%/SUMMARY.md' OR n.path = 'SUMMARY.md')", []
+        where, params = (
+            "(n.path LIKE '%/STATE.md' OR n.path = 'STATE.md' OR n.path LIKE '%/SUMMARY.md' OR n.path = 'SUMMARY.md')",
+            [],
+        )
         if vault:
             where += " AND n.vault = ?"
             params.append(vault)
+        # all sensitivities: a folder with a STATE.md, also a private one, takes its status from it, not from SUMMARY.md
         rows = self.conn.execute(
-            f"SELECT n.vault, n.project, n.path, n.status FROM notes n WHERE {where}{self._visible()} ORDER BY n.path",
+            f"SELECT n.vault, n.project, n.path, n.status, n.sensitivity FROM notes n WHERE {where} ORDER BY n.path",
             params,
         ).fetchall()
+        state_dirs = {posixpath.dirname(r[2]) for r in rows if posixpath.basename(r[2]) == STATE_FILE}
         projects = []
-        for v, project, path, status in rows:
+        for v, project, path, status, sensitivity in rows:
+            if sensitivity != "normal" and not self.cfg.allow_private:
+                continue
+            if posixpath.basename(path) != STATE_FILE and posixpath.dirname(path) in state_dirs:
+                continue
             fm, _ = read_note(self.cfg.note_path(path))
             state = _state(fm, status == "archived")
             if state not in wanted:
                 continue
+            keys = work_keys(fm)
+            if goal is not None and keys.goal != goal:
+                continue
             info = self._project_info(v, project)
-            projects.append({**info, "state": state, "updated": _plain(fm.get("updated")), "gate": fm.get("gate")})
+            projects.append(
+                {
+                    **info,
+                    "path": path,
+                    "status": state,
+                    "state": state,
+                    "phase": _plain(keys.phase),
+                    "goal": _plain(keys.goal),
+                    "labels": _plain(list(keys.labels)),
+                    "next": _plain(keys.next) if keys.next else info["next"],
+                    "waiting_on": _plain(keys.waiting_on),
+                    "updated": keys.updated,
+                    "gate": fm.get("gate"),
+                }
+            )
         by_state: dict[str, list[dict[str, Any]]] = {}
         for p in projects:
             by_state.setdefault(p["state"], []).append(p)
@@ -243,7 +290,8 @@ class Tools:
         ).fetchall()
         paths = [p for p, _ in rows]
         markers = sorted(
-            (p for p in paths if posixpath.basename(p) in ("SUMMARY.md", "DRIVERS.md")), key=lambda p: (len(p), p)
+            (p for p in paths if posixpath.basename(p) in (STATE_FILE, "SUMMARY.md", "DRIVERS.md")),
+            key=lambda p: (len(p), p),
         )
         if markers:
             folder = posixpath.dirname(markers[0])
@@ -262,12 +310,21 @@ class Tools:
         }
         if not folder:
             return info
-        summary, drivers = f"{folder}/SUMMARY.md", f"{folder}/DRIVERS.md"
+        state, summary, drivers = f"{folder}/{STATE_FILE}", f"{folder}/SUMMARY.md", f"{folder}/DRIVERS.md"
+        w_fm, w_body = read_note(self.cfg.note_path(state)) if state in paths else ({}, "")
         s_fm, s_body = read_note(self.cfg.note_path(summary)) if summary in paths else ({}, "")
         d_fm = read_note(self.cfg.note_path(drivers))[0] if drivers in paths else {}
-        description = s_fm.get("description") or d_fm.get("description") or _first_paragraph(s_body)
+        # STATE.md wins over SUMMARY.md
+        description = (
+            w_fm.get("description")
+            or _first_paragraph(w_body)
+            or s_fm.get("description")
+            or d_fm.get("description")
+            or _first_paragraph(s_body)
+        )
         info["description"] = redact(str(description))[0] if description else None
         info["stage"] = s_fm.get("stage")
-        info["state"] = s_fm.get("state")
-        info["next"] = redact(str(s_fm["next"]))[0] if s_fm.get("next") else None
+        info["state"] = w_fm.get("status") or s_fm.get("state")
+        next_ = w_fm.get("next") or s_fm.get("next")
+        info["next"] = redact(str(next_))[0] if next_ else None
         return info

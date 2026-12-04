@@ -190,12 +190,22 @@ def test_connect_migrates_an_older_index_and_its_cache_with_no_embedding(cfg, re
     cfg.note_rank = "maxp"  # the schema of an index with no notes_vec table
     _, built = old_index(cfg, release)
     conn = connect(cfg)
-    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("3",)
-    # the old cache table stays, so a 2.0.0 server that still runs on this index keeps working
-    assert tables(conn) == schema_1_1_0()
+    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("4",)
+    # the old cache table stays, so a 2.0.0 server that still runs on this index keeps working; the notes get the
+    # work-state columns of schema version 4
+    expected = schema_1_1_0()
+    expected["notes"] += [
+        ("labels", "TEXT", 1, "'[]'", 0),
+        ("goal", "TEXT", 0, None, 0),
+        ("phase", "TEXT", 0, None, 0),
+        ("waiting_on", "TEXT", 0, None, 0),
+        ("next", "TEXT", 0, None, 0),
+        ("updated", "TEXT", 0, None, 0),
+    ]
+    assert tables(conn) == expected
     assert count(conn, "SELECT COUNT(*) FROM main.embed_cache") == built.embedded
-    # a 1.x index derives the metadata of all notes again on the next update; a 2.0.0 index keeps its rules hash
-    assert status(cfg, conn)["rules_hash"] == (rules_hash(cfg) if release == "2.0.0" else None)
+    # each older index derives the metadata of all notes again on the next update, for the work-state keys
+    assert status(cfg, conn)["rules_hash"] is None
     conn.close()
     # each old entry gets the key of the current model, dimension and template
     rows = cache_rows(cfg)
@@ -289,7 +299,7 @@ def test_a_failed_migration_leaves_the_old_index_usable(cfg):
     assert conn.execute("SELECT count(*) FROM refs").fetchone() == (1,)
 
 
-@pytest.mark.parametrize("version", ["0", "4"])
+@pytest.mark.parametrize("version", ["0", "5"])
 def test_an_index_of_another_schema_version_is_refused(cfg, version):
     conn, _, _ = build(cfg)
     conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (version,))

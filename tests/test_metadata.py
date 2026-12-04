@@ -176,7 +176,7 @@ def test_a_config_without_vault_paths_keeps_its_rules_hash():
     from ragnarok.config import rules_hash
 
     # the hash of 2d18ddf, before vault_paths: an existing index must not re-derive
-    assert rules_hash(Config(root=Path("/vaults"), vaults=["Notes"])) == "d0b71fa70ee3f689f3d3bcdcea69ec1612e3c144"
+    assert rules_hash(Config(root=Path("/vaults"), vaults=["Notes"])) == "1469d76012d0c0cd436ecd806c67ab2adb18db27"
 
 
 def test_the_default_home_is_the_repo_checkout(monkeypatch):
@@ -279,6 +279,12 @@ NOTE_KEYS = {
     "description",
     "jira",
     "sources",
+    "labels",
+    "goal",
+    "phase",
+    "waiting_on",
+    "next",
+    "updated",
 }
 
 

@@ -106,10 +106,10 @@ The server gives six tools:
 
 | Tool | What it does |
 |---|---|
-| `search` | Hybrid search over the notes. Filters: vault, project, area, type, archived. |
-| `find_projects` | The projects that match a prompt, with the summary and the matching notes of each project. |
+| `search` | Hybrid search over the notes. Filters: vault, project, area, type, archived, and the work-state keys goal, phase and label. |
+| `find_projects` | The projects that match a prompt, with the summary and the matching notes of each project. Filters: goal, phase, label, vault. |
 | `list_project` | All notes of one project. |
-| `open_projects` | The open projects (`state: in-progress` and `paused` by default), grouped by state, newest update first. |
+| `open_projects` | The open projects (`in-progress` and `paused` by default), grouped by state, newest update first. The state is the `status` of the `STATE.md` of the project folder or, when the folder has no `STATE.md`, the `state` of its `SUMMARY.md`. Filter: goal. Each project gives its path, status, phase, goal, labels, next action, waiting-on and updated date. |
 | `open_note` | The text of a note or of one section, with its links and backlinks. A note of more than 4,000 words gives an outline: each section with its heading path, words and first sentence. |
 | `find_by_jira` | The notes that contain a ticket key, for example `ABC-123`. |
 
@@ -125,7 +125,7 @@ notes, earlier work or context:
 
 - `find_projects`: the prompt continues or resembles earlier work and names no project. Then call
   `list_project` on the best match (look at the top 3).
-- `search`: facts, decisions, how something was done. Filters: vault, project, area, type.
+- `search`: facts, decisions, how something was done. Filters: vault, project, area, type, goal, phase, label.
 - `open_note`: read a note or one section, with its links and backlinks. A long note gives its outline first; open the section you need by heading.
 - `open_projects`: which projects are in progress or paused.
 - `find_by_jira`: a ticket key such as `OPS-77`.
@@ -174,7 +174,7 @@ It changes only `config.toml` and adds frontmatter keys. It never moves, renames
 | `note_rank` | How the chunks of a note give its rank: `note_vector` (the default: the best chunk, and also the mean chunk vector of each note as a third list), `maxp` (the best chunk) or `topk_sum` (the sum of the scores of the best 3 chunks of the note in the dense list and in the keyword list). The first index update after an upgrade, or after a change to `note_vector`, builds the note vectors from the stored chunk vectors in seconds, with no new embedding and no rebuild. |
 | `[variants.<name>]` | The bench: a variant overrides `model`, `dimension`, `query_prefix`, `doc_template`, `min_words`, `max_words`, `chunk_prefix` and `note_rank`. |
 | `[corpora.<name>]` | The bench: a `root` and a list of `vaults` that a variant indexes. |
-| `project_markers` | A folder that holds one of these files is a project folder (default `DRIVERS.md`, `SUMMARY.md`). |
+| `project_markers` | A folder that holds one of these files is a project folder (default `DRIVERS.md`, `SUMMARY.md`, `STATE.md`). |
 | `jira_prefixes` | The ticket prefixes that `find_by_jira` knows. |
 | `[vault_rules.<vault>]` | The path rules of one vault: which folder gives the area and the project. |
 
@@ -194,6 +194,25 @@ description: One sentence about the note, which improves find_projects.
 jira: [ABC-123]              # ticket keys, in addition to the keys in the text
 ---
 ```
+
+A `STATE.md` file gives the work-state keys of its project to each note in its folder and in its subfolders. The
+nearest `STATE.md` above a note applies. The index stores the keys with each note, and `search`, `find_projects` and
+`open_projects` filter on them:
+
+```yaml
+---
+status: in-progress          # the state of the project for open_projects: in-progress, paused, done, ...
+phase: deliver               # the stage of the work; the phase filter
+goal: faster-api             # the goal that the project serves; the goal filter
+labels: [infra, cache]       # a list or a comma-separated string; the label filter matches one whole label
+waiting-on: the vendor quote # what the project waits for
+next: Run the load test.     # the next action
+updated: 2026-11-20          # the date of the last change; open_projects sorts on it
+---
+```
+
+The private patterns apply to the keys: the tools do not return the keys of a private note, and `open_projects` does
+not show a private `STATE.md`.
 
 Without frontmatter, the path rules give the metadata. The default rules work for a vault with the layout
 `<vault>/<area>/<project>/note.md`. For a different layout, add a `[vault_rules.<vault>]` table. Use

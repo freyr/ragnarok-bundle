@@ -37,7 +37,7 @@ chunk_prefix = "none"
 note_rank = "note_vector"
 
 # A folder that holds one of these files is a project folder.
-project_markers = ["DRIVERS.md", "SUMMARY.md"]
+project_markers = ["DRIVERS.md", "SUMMARY.md", "STATE.md"]
 # Notes in a folder with this name get status archived.
 archive_folder = "_archive"
 # Ticket prefixes: the ABC of ABC-123. find_by_jira finds only keys with these prefixes.

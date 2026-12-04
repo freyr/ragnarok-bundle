@@ -61,15 +61,29 @@ def _note_filters(
     project: str | None,
     area: str | None,
     type_: str | None,
+    goal: str | None,
+    phase: str | None,
+    label: str | None,
     include_archived: bool,
     include_private: bool,
 ) -> tuple[str, list[Any]]:
     where: list[str] = []
     params: list[Any] = []
-    for column, value in (("vault", vault), ("project", project), ("area", area), ("type", type_)):
+    for column, value in (
+        ("vault", vault),
+        ("project", project),
+        ("area", area),
+        ("type", type_),
+        ("goal", goal),
+        ("phase", phase),
+    ):
         if value is not None:
             where.append(f"n.{column} = ?")
             params.append(value)
+    if label is not None:
+        # labels is a JSON array; the filter matches one whole label
+        where.append("EXISTS (SELECT 1 FROM json_each(n.labels) WHERE value = ?)")
+        params.append(label)
     if not include_archived:
         where.append("n.status = 'active'")
     if not include_private:
@@ -179,6 +193,9 @@ def search(
     project: str | None = None,
     area: str | None = None,
     type: str | None = None,
+    goal: str | None = None,
+    phase: str | None = None,
+    label: str | None = None,
     include_archived: bool = True,
     include_private: bool = False,
     limit: int = 8,
@@ -186,12 +203,14 @@ def search(
 ) -> list[Hit]:
     if include_private and not cfg.allow_private:
         raise PrivateNotAllowed("include_private needs allow_private = true in the configuration")
-    note_where, note_params = _note_filters(vault, project, area, type, include_archived, include_private)
+    note_where, note_params = _note_filters(
+        vault, project, area, type, goal, phase, label, include_archived, include_private
+    )
     rank = cfg.note_rank
     # the dense list, the BM25 list and, for note_rank = note_vector, the list of the mean chunk vectors of the notes
     lists: list[list[tuple[int, int | None]]] = [[], []]
     if mode in ("hybrid", "dense"):
-        k = FILTERED_CANDIDATES if (project or area or type) else CANDIDATES
+        k = FILTERED_CANDIDATES if (project or area or type or goal or phase or label) else CANDIDATES
         if embedder is None:
             raise ValueError(f"mode {mode!r} needs an embedder")
         vector = embedder.embed_query(query)

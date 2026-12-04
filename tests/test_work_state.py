@@ -25,7 +25,8 @@ WORK_STATE = {
     "Work/Devops/cache-upgrade/notes/bench/latency.md": "# Latency\nThe queue latency drops after the upgrade.\n",
     # a SUMMARY.md project (its folder is in the conftest vault)
     "Work/Devops/db-resize/SUMMARY.md": (
-        "---\nstage: DESIGN\nstate: paused\nupdated: 2026-10-01\n---\n# Resize\n\nResize the database servers.\n"
+        "---\nstage: DESIGN\nstatus: active\nstate: paused\nupdated: 2026-10-01\n---\n"
+        "# Resize\n\nResize the database servers.\n"
     ),
     "Home/Heating/SUMMARY.md": "---\nstate: done\n---\n# Heating\n",
     # a folder with both files: STATE.md wins
@@ -114,6 +115,12 @@ def test_a_subfolder_note_gets_the_keys_of_the_nearest_state_md(cfg):
 def test_a_note_with_no_state_md_gets_empty_keys(cfg):
     assert keys_of(resolve_file(cfg, "Home/Astro/Theory/Field Stop.md")) == EMPTY_KEYS
     assert keys_of(resolve_file(cfg, "Work/Devops/db-resize/research-cpu.md")) == EMPTY_KEYS
+
+
+def test_a_note_does_not_get_the_keys_of_a_private_state_md(cfg):
+    cfg.private_patterns = [*cfg.private_patterns, "Work/Devops/cache-upgrade/STATE.md"]
+    assert keys_of(resolve_file(cfg, "Work/Devops/cache-upgrade/research-sizing.md")) == EMPTY_KEYS
+    assert keys_of(resolve_file(cfg, "Work/Devops/cache-upgrade/STATE.md")) == CACHE_KEYS
 
 
 # --- index -------------------------------------------------------------------------------------------------------
@@ -238,6 +245,14 @@ def test_find_projects_filters_by_goal_phase_and_label(tools, query, filters, ex
     assert [p["project"] for p in tools.find_projects(query, **filters)["results"]] == expected
 
 
+def test_a_deleted_state_md_clears_the_keys_of_its_notes_at_the_next_update(cfg):
+    conn, _, _ = build(cfg)
+    (cfg.root / "Work/Devops/cache-upgrade/STATE.md").unlink()
+    update(cfg, conn, FakeEmbedder())
+    for path in CACHE_NOTES - {"Work/Devops/cache-upgrade/STATE.md"}:
+        assert row_keys(conn, path) == EMPTY_KEYS
+
+
 # --- open_projects -----------------------------------------------------------------------------------------------
 
 
@@ -308,3 +323,20 @@ def test_a_private_state_md_is_not_returned(tools):
     assert "Home/Budget/STATE.md" not in {row["path"] for row in rows}
     assert tools.find_projects("queue budget", label="infra")["results"][0]["project"] == "cache-upgrade"
     assert all(p["project"] != "Budget" for p in tools.find_projects("queue budget", label="infra")["results"])
+
+
+def test_a_summary_md_with_a_note_status_keeps_the_state_of_the_project(tools):
+    paused = tools.open_projects(states=["paused"])["results"]["paused"]
+    assert "Work/Devops/db-resize/SUMMARY.md" in {p["path"] for p in paused}
+    assert tools.open_projects(states=["active"])["count"] == 0
+
+
+def test_a_summary_md_beside_a_private_state_md_is_not_returned(vault):
+    write(vault.root, WORK_STATE)
+    vault.private_patterns = [*vault.private_patterns, "Home/Garden/STATE.md"]
+    vault.dimension = len(TopicEmbedder.TOPICS)
+    conn = connect(vault)
+    emb = TopicEmbedder()
+    update(vault, conn, emb)
+    paths = {p["path"] for rows in Tools(vault, conn, emb).open_projects()["results"].values() for p in rows}
+    assert not paths & GARDEN_NOTES

@@ -284,6 +284,9 @@ def work_state(cfg: Config, rel: str) -> WorkState:
             mtime = path.stat().st_mtime_ns
         except (FileNotFoundError, NotADirectoryError):
             continue
+        state_rel = "/".join([*parts[:depth], STATE_FILE])
+        if is_private(cfg, state_rel) and not is_private(cfg, rel):
+            return WorkState()  # the keys of a private STATE.md never reach a note that is not private
         return _state_file_keys(path, mtime)
     return WorkState()
 

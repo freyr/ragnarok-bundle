@@ -65,10 +65,10 @@ def _first_paragraph(body: str) -> str | None:
     return None
 
 
-def _state(fm: dict[str, Any], archived: bool) -> str:
+def _state(fm: dict[str, Any], archived: bool, state_file: bool) -> str:
     """The status in STATE.md or the state in SUMMARY.md; without one, a project is done when archived by path or its
-    stage is DONE."""
-    state = str(fm.get("status") or fm.get("state") or "").strip().lower()
+    stage is DONE. The status of a SUMMARY.md is the status of the note, not of the project."""
+    state = str(fm.get("status" if state_file else "state") or "").strip().lower()
     if state:
         return state
     return "done" if archived or str(fm.get("stage", "")).strip().upper() == "DONE" else "in-progress"
@@ -190,7 +190,7 @@ class Tools:
             if posixpath.basename(path) != STATE_FILE and posixpath.dirname(path) in state_dirs:
                 continue
             fm, _ = read_note(self.cfg.note_path(path))
-            state = _state(fm, status == "archived")
+            state = _state(fm, status == "archived", posixpath.basename(path) == STATE_FILE)
             if state not in wanted:
                 continue
             keys = work_keys(fm)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import posixpath
 import re
 import sqlite3
@@ -17,10 +18,10 @@ import sqlite_vec
 
 from .config import Config, rules_hash
 from .embed import Embedder, input_hash, template
-from .metadata import NoteMeta, iter_notes, read_note, resolve
+from .metadata import STATE_FILE, NoteMeta, iter_notes, read_note, resolve
 from .splitter import Chunk, chunk_note
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 GROUP = 64  # notes per transaction during an update
 SCAN_LIMIT = 20  # changed notes for each scan before a server call
 NOT_CURRENT = "The index is not current. Run `ragnarok index`."
@@ -44,7 +45,13 @@ CREATE TABLE IF NOT EXISTS notes (
     description TEXT,
     mtime_ns INTEGER NOT NULL,
     size INTEGER NOT NULL,
-    hash TEXT NOT NULL
+    hash TEXT NOT NULL,
+    labels TEXT NOT NULL DEFAULT '[]',
+    goal TEXT,
+    phase TEXT,
+    waiting_on TEXT,
+    next TEXT,
+    updated TEXT
 );
 CREATE INDEX IF NOT EXISTS notes_project ON notes (vault, project);
 CREATE TABLE IF NOT EXISTS chunks (
@@ -159,8 +166,17 @@ def connect(cfg: Config) -> sqlite3.Connection:
 # of the same version has none of them
 REMOVED_TABLES = ("entities", "entity_aliases", "refs")
 REMOVED_COLUMNS = ("note_class", "validity", "as_of", "superseded_by", "subject")
-# the schema versions that connect() migrates: 1 (1.1.0, 1.2.0) and 2 (2.0.0)
-MIGRATES = ("1", "2")
+# the work-state columns of the notes (schema version 4); labels is a JSON array
+WORK_COLUMNS = {
+    "labels": "TEXT NOT NULL DEFAULT '[]'",
+    "goal": "TEXT",
+    "phase": "TEXT",
+    "waiting_on": "TEXT",
+    "next": "TEXT",
+    "updated": "TEXT",
+}
+# the schema versions that connect() migrates: 1 (1.1.0, 1.2.0), 2 (2.0.0) and 3
+MIGRATES = ("1", "2", "3")
 
 
 def _migrate(cfg: Config, conn: sqlite3.Connection, version: int) -> None:
@@ -168,6 +184,8 @@ def _migrate(cfg: Config, conn: sqlite3.Connection, version: int) -> None:
 
     From version 1: drop the knowledge-base tables and columns, and remove the rules hash, so the next update derives
     the metadata of all notes again from the embedding cache, with no new embedding.
+    From versions 1, 2 and 3: add the work-state columns with empty values, and remove the rules hash, so the next
+    update gives the notes their keys from the embedding cache, with no new embedding.
     From versions 1 and 2: copy the embedding cache of the index file to the shared cache, with the key of the current
     model, dimension and template; the text hash of an entry does not change. The old table stays, because a server of
     an older release that still runs on this index reads and writes it."""
@@ -187,12 +205,18 @@ def _migrate(cfg: Config, conn: sqlite3.Connection, version: int) -> None:
             for column in REMOVED_COLUMNS:
                 if column in have:
                     conn.execute(f"ALTER TABLE notes DROP COLUMN {column}")
+        if version < 4:
+            have = {r[1] for r in conn.execute("PRAGMA table_info(notes)")}
+            for column, kind in WORK_COLUMNS.items():
+                if column not in have:
+                    conn.execute(f"ALTER TABLE notes ADD COLUMN {column} {kind}")
             conn.execute("DELETE FROM meta WHERE key = 'rules_hash'")
-        conn.execute(
-            "INSERT OR IGNORE INTO cache.embed_cache (model, dimension, template, text_hash, vector)"
-            " SELECT ?, ?, ?, text_hash, vector FROM main.embed_cache",
-            _key(cfg),
-        )
+        if version < 3:
+            conn.execute(
+                "INSERT OR IGNORE INTO cache.embed_cache (model, dimension, template, text_hash, vector)"
+                " SELECT ?, ?, ?, text_hash, vector FROM main.embed_cache",
+                _key(cfg),
+            )
         conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (str(SCHEMA_VERSION),))
         conn.commit()
     except Exception:
@@ -248,12 +272,19 @@ class _Pending:
     rederived: bool = False
 
 
+def _work_values(m: NoteMeta) -> tuple[str, str | None, str | None, str | None, str | None, str | None]:
+    """The work-state columns of a note, in the order of WORK_COLUMNS."""
+    return (json.dumps(m.labels, ensure_ascii=False), m.goal, m.phase, m.waiting_on, m.next, m.updated)
+
+
 def _same(cfg: Config, conn: sqlite3.Connection, note_id: int, m: NoteMeta, chunks: list[Chunk]) -> bool:
     """True when the index already holds this metadata and these chunks for the note."""
     row = conn.execute(
-        "SELECT title, project, area, type, status, sensitivity, description FROM notes WHERE id = ?", (note_id,)
+        "SELECT title, project, area, type, status, sensitivity, description, labels, goal, phase, waiting_on, next,"
+        " updated FROM notes WHERE id = ?",
+        (note_id,),
     ).fetchone()
-    if row != (m.title, m.project, m.area, m.type, m.status, m.sensitivity, m.description):
+    if row != (m.title, m.project, m.area, m.type, m.status, m.sensitivity, m.description, *_work_values(m)):
         return False
     jira = [k for (k,) in conn.execute("SELECT key FROM jira WHERE note_id = ? ORDER BY key", (note_id,))]
     stored = [h for (h,) in conn.execute("SELECT text_hash FROM chunks WHERE note_id = ? ORDER BY ord", (note_id,))]
@@ -371,12 +402,13 @@ def update(
     gone = {rel: known[rel] for rel in known.keys() - on_disk.keys()}
     gone_by_hash = {h: rel for rel, (_, _, _, h) in gone.items()}
     # a marker file that appears or disappears (a move does both) changes the project of the notes below its folder,
-    # and an edited marker file can change their status (a SUMMARY.md with state superseded)
+    # and an edited marker file can change their status (a SUMMARY.md with state superseded); a STATE.md gives its
+    # work-state keys to the notes below its folder, also when the configured markers leave it out
     changed = {rel for rel in on_disk.keys() & known.keys() if known[rel][1:3] != on_disk[rel]}
     marker_dirs = tuple(
         rel.rpartition("/")[0] + "/"
         for rel in (on_disk.keys() - known.keys()) | gone.keys() | changed
-        if rel.rpartition("/")[2] in cfg.project_markers
+        if rel.rpartition("/")[2] in cfg.project_markers or rel.rpartition("/")[2] == STATE_FILE
     )
     todo = sorted(
         (
@@ -492,7 +524,8 @@ def _write(
             _delete_note(conn, other[0], notes_vec)
         cur = conn.execute(
             "INSERT INTO notes (vault, path, title, project, area, type, status, sensitivity, description,"
-            " mtime_ns, size, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " mtime_ns, size, hash, labels, goal, phase, waiting_on, next, updated)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 m.vault,
                 p.rel,
@@ -506,6 +539,7 @@ def _write(
                 p.mtime_ns,
                 p.size,
                 p.hash,
+                *_work_values(m),
             ),
         )
         note_id = cur.lastrowid

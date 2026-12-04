@@ -23,7 +23,7 @@ listed=$(jq -r '.plugins[].source | select(type == "string") | sub("^\\./"; "")'
 folders=$(find plugins -mindepth 1 -maxdepth 1 -type d | sort)
 
 for folder in $folders; do
-  if ! printf '%s\n' "$listed" | grep -qx "$folder"; then
+  if ! grep -qx "$folder" <<<"$listed"; then
     fail "$folder is not listed in $marketplace"
   fi
 done
@@ -57,7 +57,7 @@ for folder in $listed; do
   echo "== claude plugin validate --profile directory $folder"
   claude plugin validate --profile directory "$folder" || fail "$folder: plugin directory checks failed"
 
-  if find "$folder" -name '*.test.ts' -o -name '*.test.tsx' | grep -q .; then
+  if [ -n "$(find "$folder" -name '*.test.ts' -o -name '*.test.tsx')" ]; then
     echo "== claude plugin test $folder"
     claude plugin test "$folder" || fail "$folder: tests failed"
   fi

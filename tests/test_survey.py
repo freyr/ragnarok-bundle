@@ -66,7 +66,7 @@ def test_frontmatter_keys_and_values_skip_private(facts):
 
 def test_marker_candidates(facts):
     assert facts["marker_candidates"] == {"README.md": 3}
-    assert facts["project_markers"] == {"DRIVERS.md": 0, "SUMMARY.md": 2}
+    assert facts["project_markers"] == {"DRIVERS.md": 0, "SUMMARY.md": 2, "STATE.md": 0}
 
 
 def test_name_patterns(facts):

@@ -96,7 +96,7 @@ class Config:
     private_patterns: list[str] = field(default_factory=list)
     allow_private: bool = False
     # a folder that holds one of these files is a project folder
-    project_markers: list[str] = field(default_factory=lambda: ["DRIVERS.md", "SUMMARY.md"])
+    project_markers: list[str] = field(default_factory=lambda: ["DRIVERS.md", "SUMMARY.md", "STATE.md"])
     # notes in a folder with this name get status archived
     archive_folder: str = "_archive"
     # ticket prefixes (the ABC of ABC-123) found in all vaults; no prefix means no ticket keys
